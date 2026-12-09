@@ -45,6 +45,8 @@ DEFAUT = {
     "attente": 5,
     "tous_les_jours": True,
     "etapes": [{"type": "clic", "x": 189, "y": 78, "nombre": 10, "pause": 0.2}],
+    # Surveillance : si le site affiche un message d'attente, le bot se met en pause
+    "surveillance": {"actif": True, "phrases": None, "pause": 5},  # phrases None = liste par défaut
 }
 
 # ---------------------------------------------------------------- souris / clavier
@@ -439,6 +441,25 @@ public static class BotUia {
     }
     return sb.ToString();
   }
+  // Tous les textes affichés par la page (pour repérer un message du site, ex. « attendez quelques secondes »)
+  public static string Textes(long hwnd) {
+    SetProcessDPIAware();
+    var w = AutomationElement.FromHandle(new IntPtr(hwnd));
+    var cr = new CacheRequest(); cr.TreeFilter = Automation.RawViewCondition;
+    cr.Add(AutomationElement.NameProperty); cr.Add(AutomationElement.BoundingRectangleProperty);
+    var sb = new StringBuilder();
+    using (cr.Activate()) {
+      var pages = w.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ClassNameProperty, "Chrome_RenderWidgetHostHWND"));
+      foreach (AutomationElement p in pages) {
+        if (p.Cached.BoundingRectangle.IsEmpty) continue;
+        foreach (AutomationElement e in p.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text))) {
+          var n = e.Cached.Name;
+          if (!string.IsNullOrWhiteSpace(n) && !e.Cached.BoundingRectangle.IsEmpty) sb.Append(n.Replace('\n', ' ').Replace('\r', ' ').Trim()).Append('\n');
+        }
+      }
+    }
+    return sb.ToString();
+  }
   // Ce qui se trouve VRAIMENT sous chaque point (x,y;x,y;...) : noms de l'élément et de ses parents.
   // Sert à vérifier que rien ne cache le bouton (barre du bas, bord d'une liste...).
   public static string Toucher(string points) {
@@ -474,6 +495,7 @@ if (-not (Test-Path $dll)) {
 Add-Type -Path $dll
 if ($env:BOT_CLIC_ACTION -eq 'defiler') { [BotUia]::Defiler([long]$env:BOT_CLIC_HWND, [int]$env:BOT_CLIC_INDEX) }
 elseif ($env:BOT_CLIC_ACTION -eq 'toucher') { [BotUia]::Toucher($env:BOT_CLIC_POINTS) }
+elseif ($env:BOT_CLIC_ACTION -eq 'textes') { [BotUia]::Textes([long]$env:BOT_CLIC_HWND) }
 else { [BotUia]::Lister([long]$env:BOT_CLIC_HWND, [int]$env:BOT_CLIC_FOIS) }
 """
 
@@ -577,6 +599,26 @@ def toucher(hwnd, points):
     """Pour chaque point : les noms de ce qui est vraiment dessous (l'élément puis ses parents)."""
     texte = _uia(hwnd, "toucher", points=";".join(f"{x},{y}" for x, y in points))
     return [bloc.strip("\n").split("\n") for bloc in texte.split("#\n")][:len(points)]
+
+
+PHRASES_ATTENTE = ["quelques secondes", "patientez", "veuillez patienter", "attendez", "veuillez attendre",
+                   "trop de requêtes", "trop rapide", "réessayez dans", "ralentissez"]
+TEXTES_PAGE = os.path.join(tempfile.gettempdir(), "bot_clic_textes_page.txt")
+
+
+def textes_page(hwnd):
+    """Tous les textes affichés par la page Chrome."""
+    return [t for t in _uia(hwnd, "textes").splitlines() if t.strip()]
+
+
+def message_attente(textes, phrases):
+    """Le premier texte de la page qui contient une des phrases surveillées, sinon None."""
+    voulues = [lettres(p) for p in phrases if lettres(p)]
+    for t in textes:
+        lt = lettres(t)
+        if any(p in lt for p in voulues):
+            return t
+    return None
 
 
 MOUSEEVENTF_WHEEL = 0x0800
@@ -1291,6 +1333,25 @@ class App:
                          ("▲ Monter", lambda: self.deplacer(-1)), ("▼ Descendre", lambda: self.deplacer(1))):
             ttk.Button(c, text=txt, width=11, command=cmd).pack(fill="x", pady=1)
 
+        # -- surveillance : message d'attente du site -> pause
+        surv = self.cfg.get("surveillance") or {}
+        sv = ttk.LabelFrame(f, text=" ⏸ Si le site affiche un message d'attente ", padding=(10, 4))
+        sv.grid(row=5, column=0, columnspan=5, sticky="we", pady=(10, 0))
+        self.v_surv = tk.BooleanVar(value=surv.get("actif", True))
+        ttk.Checkbutton(sv, text="Mettre le bot en pause tant que la page affiche un texte contenant :",
+                        variable=self.v_surv).grid(row=0, column=0, columnspan=4, sticky="w")
+        self.v_phrases = tk.StringVar(value=" ; ".join(surv.get("phrases") or PHRASES_ATTENTE))
+        ttk.Entry(sv, textvariable=self.v_phrases, width=70).grid(row=1, column=0, columnspan=4, sticky="we", pady=3)
+        ttk.Label(sv, text="Reprendre").grid(row=2, column=0, sticky="w")
+        self.v_pause = tk.StringVar(value=str(surv.get("pause", 5)))
+        ttk.Spinbox(sv, from_=3, to=600, textvariable=self.v_pause, width=5).grid(row=2, column=1, sticky="w", padx=4)
+        ttk.Label(sv, text="s après la disparition du message").grid(row=2, column=2, sticky="w")
+        ttk.Button(sv, text="Tester sur la page…", command=self.tester_surveillance).grid(row=2, column=3, sticky="e")
+        ttk.Label(sv, text="Phrases séparées par « ; ». Majuscules et accents ne comptent pas.\n"
+                           "« Tester » montre si le message est détecté, et tous les textes lus sur la page.",
+                  foreground="#888", justify="left").grid(row=3, column=0, columnspan=4, sticky="w")
+        sv.columnconfigure(2, weight=1)
+
         # -- lancement
         b = ttk.Frame(f)
         b.grid(row=6, column=0, columnspan=5, pady=(12, 4), sticky="we")
@@ -1317,8 +1378,12 @@ class App:
                 attente=max(0.0, float(self.v_att.get().replace(",", "."))),
                 tous_les_jours=self.v_jours.get(),
             )
+            phrases = [p.strip() for p in self.v_phrases.get().split(";") if p.strip()]
+            self.cfg["surveillance"] = {"actif": self.v_surv.get(),
+                                        "phrases": None if phrases == PHRASES_ATTENTE else phrases,
+                                        "pause": max(3.0, float(self.v_pause.get().replace(",", ".")))}
         except ValueError:
-            messagebox.showerror("Bot clic", "« Attente chargement » n'est pas un nombre valide.")
+            messagebox.showerror("Bot clic", "« Attente chargement » ou la durée de pause n'est pas un nombre valide.")
             return False
         self.sauver()
         return True
@@ -1523,6 +1588,8 @@ class App:
                                    "Chaque « Répéter » doit avoir sa « Fin de la boucle » en dessous.")
             return
         self.en_cours = True
+        self._alerte = None
+        self.surveiller()
         self.positions = {}
         self.tours = {}  # n° de tâche « Répéter » -> tour en cours
         self.fois = {}   # n° de tâche « Répéter » -> nombre de tours (0 = sans fin)
@@ -1561,6 +1628,8 @@ class App:
         etapes = self.cfg["etapes"]
         if (i, rep) != (0, 0) and souris_dans_coin():
             return self.fin("Arrêté (souris dans un coin).")
+        if self.si_pause(lambda: self.executer(i, rep)):  # message d'attente du site : on patiente
+            return
         if i >= len(etapes):
             return self.fin(f"Terminé : {len(etapes)} tâche(s) à {dt.datetime.now():%H:%M}.")
         e = etapes[i]
@@ -1643,10 +1712,78 @@ class App:
                 self.root.after(100, attendre)
         attendre()
 
+    # ---- surveillance des messages d'attente du site
+    def phrases_surveillees(self):
+        return (self.cfg.get("surveillance") or {}).get("phrases") or PHRASES_ATTENTE
+
+    def surveiller(self):
+        """Pendant l'exécution, lit les textes de la page toutes les ~2 s (dans un fil à part).
+        Quand un message d'attente est vu, il est noté dans self._alerte avec l'heure."""
+        if not (self.cfg.get("surveillance") or {}).get("actif"):
+            return
+        jeton = object()
+        self._jeton_surv = jeton
+        phrases = self.phrases_surveillees()
+
+        def boucle():
+            while self.en_cours and self._jeton_surv is jeton:
+                try:
+                    h = fenetre_chrome(self.cfg.get("fenetre"))
+                    msg = message_attente(textes_page(h), phrases) if h else None
+                    if msg:
+                        self._alerte = (msg, time.time())
+                except Exception:
+                    pass
+                time.sleep(1.0)
+        threading.Thread(target=boucle, daemon=True).start()
+
+    def alerte_active(self):
+        """Le message d'attente, s'il a été vu il y a moins de « pause » secondes."""
+        a = getattr(self, "_alerte", None)
+        if not a:
+            return None
+        pause = max(3.0, float((self.cfg.get("surveillance") or {}).get("pause", 5)))
+        return a[0] if time.time() - a[1] < pause else None
+
+    def si_pause(self, reprendre):
+        """Si le site affiche un message d'attente : met le bot en pause et rappelle `reprendre` plus tard."""
+        msg = self.alerte_active()
+        if not msg:
+            return False
+        self.v_statut.set(f"⏸ Pause : le site dit « {msg[:50]} » - je reprends quand il disparaît")
+        self.root.after(500, reprendre)
+        return True
+
+    def tester_surveillance(self):
+        if not self.lire():
+            return
+
+        def lire_maintenant():
+            h = fenetre_chrome(self.cfg.get("fenetre"))
+            try:
+                textes = textes_page(h) if h else []
+            except Exception as ex:
+                textes = []
+                messagebox.showerror("Bot clic", f"Lecture impossible : {ex}")
+            self.root.deiconify()
+            with open(TEXTES_PAGE, "w", encoding="utf-8") as fh:
+                fh.write("Textes lus sur la page Chrome (copie la phrase du message pour la surveiller) :\n\n")
+                fh.write("\n".join(textes))
+            msg = message_attente(textes, self.phrases_surveillees())
+            if msg:
+                messagebox.showinfo("Bot clic", f"✅ Message d'attente détecté :\n\n« {msg} »\n\nLe bot se mettra en pause.")
+            elif messagebox.askyesno("Bot clic", f"Aucun message d'attente sur la page ({len(textes)} textes lus).\n\n"
+                                                 "Voir tous les textes lus ?"):
+                os.startfile(TEXTES_PAGE)
+        self.compte_a_rebours(lire_maintenant)
+
     def bouton(self, i, e, limite):
         hwnd = fenetre_chrome(self.cfg.get("fenetre"))
 
         def suite(pos, erreur):
+            # le site affiche un message d'attente : on ne clique pas, on refera cette tâche après la pause
+            if self.si_pause(lambda: self.bouton(i, e, time.time() + e["delai"])):
+                return
             if erreur:
                 return self.fin(f"Erreur en lisant la page : {erreur}")
             if pos:

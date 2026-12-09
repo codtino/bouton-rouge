@@ -22,4 +22,6 @@ Dans « + Bouton », clique et glisse dans la liste (ou Ctrl+clic) pour ajouter 
 à la suite, ou comme **une seule tâche qui change à chaque tour de boucle** (1er bouton au tour 1, 2e au tour 2…).
 Même chose pour « + Texte » : coche « un texte différent à chaque tour » et mets une ligne par tour.
 Une boucle peut faire « un tour par valeur » : autant de tours que de boutons ou de lignes qui changent.
+**Messages d'attente du site** : pendant l'exécution, le bot lit les textes de la page toutes les ~2 s. S'il voit une des phrases surveillées (« quelques secondes », « patientez »…), il se met en pause et reprend quelques secondes après la disparition du message. « Tester sur la page… » montre si le message est détecté.
+
 Pour arrêter en cours de route : mets la souris dans un coin de l'écran.
