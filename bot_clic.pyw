@@ -364,7 +364,8 @@ public static class BotUia {
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
   static readonly ControlType[] Types = { ControlType.Button, ControlType.Hyperlink, ControlType.MenuItem, ControlType.ListItem,
     ControlType.RadioButton, ControlType.CheckBox, ControlType.TabItem, ControlType.ComboBox, ControlType.Edit, ControlType.DataItem };
-  static List<AutomationElement> Elements(long hwnd) {
+  // chaque élément avec le rectangle de la zone de page qui le contient (la partie visible de la page)
+  static List<KeyValuePair<AutomationElement, System.Windows.Rect>> Elements(long hwnd) {
     SetProcessDPIAware();
     var w = AutomationElement.FromHandle(new IntPtr(hwnd));
     var cr = new CacheRequest(); cr.TreeFilter = Automation.RawViewCondition;
@@ -372,7 +373,7 @@ public static class BotUia {
     cr.Add(AutomationElement.BoundingRectangleProperty); cr.Add(AutomationElement.IsOffscreenProperty);
     var conds = new Condition[Types.Length];
     for (int i = 0; i < Types.Length; i++) conds[i] = new PropertyCondition(AutomationElement.ControlTypeProperty, Types[i]);
-    var res = new List<AutomationElement>();
+    var res = new List<KeyValuePair<AutomationElement, System.Windows.Rect>>();
     using (cr.Activate()) {
       var pages = w.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ClassNameProperty, "Chrome_RenderWidgetHostHWND"));
       foreach (AutomationElement p in pages) {
@@ -381,20 +382,25 @@ public static class BotUia {
         foreach (AutomationElement e in p.FindAll(TreeScope.Descendants, new OrCondition(conds))) {
           var c = e.Cached;
           if (string.IsNullOrWhiteSpace(c.Name) || c.BoundingRectangle.IsEmpty) continue;
-          res.Add(e);
+          res.Add(new KeyValuePair<AutomationElement, System.Windows.Rect>(e, pr));
         }
       }
     }
     return res;
   }
-  public static string Lister(long hwnd) {
+  // fois > 1 : plusieurs lectures espacées de 300 ms, séparées par une ligne « # » (pour voir si ça bouge)
+  public static string Lister(long hwnd, int fois) {
     var sb = new StringBuilder();
-    foreach (var e in Elements(hwnd)) {
-      var c = e.Cached; var r = c.BoundingRectangle;
-      sb.Append(c.ControlType.ProgrammaticName.Replace("ControlType.", "")).Append('\t')
-        .Append(c.Name.Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' ').Trim()).Append('\t')
-        .Append((int)r.X).Append('\t').Append((int)r.Y).Append('\t').Append((int)r.Width).Append('\t').Append((int)r.Height).Append('\t')
-        .Append(c.IsOffscreen ? 1 : 0).Append('\n');
+    for (int k = 0; k < fois; k++) {
+      if (k > 0) { System.Threading.Thread.Sleep(300); sb.Append("#\n"); }
+      foreach (var kv in Elements(hwnd)) {
+        var c = kv.Key.Cached; var r = c.BoundingRectangle; var p = kv.Value;
+        sb.Append(c.ControlType.ProgrammaticName.Replace("ControlType.", "")).Append('\t')
+          .Append(c.Name.Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' ').Trim()).Append('\t')
+          .Append((int)r.X).Append('\t').Append((int)r.Y).Append('\t').Append((int)r.Width).Append('\t').Append((int)r.Height).Append('\t')
+          .Append(c.IsOffscreen ? 1 : 0).Append('\t')
+          .Append((int)p.X).Append('\t').Append((int)p.Y).Append('\t').Append((int)p.Width).Append('\t').Append((int)p.Height).Append('\n');
+      }
     }
     return sb.ToString();
   }
@@ -402,19 +408,28 @@ public static class BotUia {
     var els = Elements(hwnd);
     if (index < 0 || index >= els.Count) return "absent";
     object p;
-    if (els[index].TryGetCurrentPattern(ScrollItemPattern.Pattern, out p)) { ((ScrollItemPattern)p).ScrollIntoView(); return "ok"; }
+    if (els[index].Key.TryGetCurrentPattern(ScrollItemPattern.Pattern, out p)) { ((ScrollItemPattern)p).ScrollIntoView(); return "ok"; }
     return "impossible";
   }
 }
 '@
-Add-Type -TypeDefinition $cs -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase
+# compilé une seule fois, puis réutilisé (bien plus rapide)
+$dll = Join-Path ([IO.Path]::GetTempPath()) "bot_clic_uia_$($env:BOT_CLIC_VERSION).dll"
+if (-not (Test-Path $dll)) {
+  Add-Type -TypeDefinition $cs -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase -OutputAssembly $dll -OutputType Library
+}
+Add-Type -Path $dll
 if ($env:BOT_CLIC_ACTION -eq 'defiler') { [BotUia]::Defiler([long]$env:BOT_CLIC_HWND, [int]$env:BOT_CLIC_INDEX) }
-else { [BotUia]::Lister([long]$env:BOT_CLIC_HWND) }
+else { [BotUia]::Lister([long]$env:BOT_CLIC_HWND, [int]$env:BOT_CLIC_FOIS) }
 """
 
 
-def _uia(hwnd, action="lister", index=0):
-    env = dict(os.environ, BOT_CLIC_HWND=str(hwnd), BOT_CLIC_ACTION=action, BOT_CLIC_INDEX=str(index))
+UIA_VERSION = __import__("hashlib").sha1(UIA_PS.encode()).hexdigest()[:12]  # change si le code C# change
+
+
+def _uia(hwnd, action="lister", index=0, fois=1):
+    env = dict(os.environ, BOT_CLIC_HWND=str(hwnd), BOT_CLIC_ACTION=action, BOT_CLIC_INDEX=str(index),
+               BOT_CLIC_FOIS=str(fois), BOT_CLIC_VERSION=UIA_VERSION)
     commande = base64.b64encode(UIA_PS.encode("utf-16-le")).decode()
     r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", commande],
                        capture_output=True, env=env, timeout=60, creationflags=0x08000000)
@@ -423,15 +438,49 @@ def _uia(hwnd, action="lister", index=0):
     return r.stdout.decode("utf-8", "replace")
 
 
+def zone_visible(b):
+    """Partie du bouton réellement visible (dans la page et sur l'écran) : (x1, y1, x2, y2), ou None."""
+    x1 = max(b["x"], b["px"], 0)
+    y1 = max(b["y"], b["py"], 0)
+    x2 = min(b["x"] + b["l"], b["px"] + b["pl"], user32.GetSystemMetrics(0))
+    y2 = min(b["y"] + b["h"], b["py"] + b["ph"], user32.GetSystemMetrics(1))
+    return (x1, y1, x2, y2) if x2 - x1 >= 6 and y2 - y1 >= 6 else None
+
+
+def point_clic(b):
+    """Centre de la partie visible du bouton, ou None s'il est trop caché (il faut faire défiler)."""
+    z = zone_visible(b)
+    if b["hors_ecran"] or not z:
+        return None
+    x1, y1, x2, y2 = z
+    # au moins la plus grande partie du bouton doit être visible, sinon on fait défiler la page
+    if (y2 - y1) < min(b["h"], 20) or (x2 - x1) < min(b["l"], 20):
+        return None
+    return (x1 + x2) // 2, (y1 + y2) // 2
+
+
+def lister_instantanes(hwnd, fois=1):
+    """`fois` lectures de la page, à 300 ms d'écart : [[{role, nom, x, y, l, h, cache, index, ...}, ...], ...]."""
+    lectures, boutons = [], []
+    for ligne in _uia(hwnd, fois=fois).splitlines():
+        if ligne == "#":
+            lectures.append(boutons)
+            boutons = []
+            continue
+        c = ligne.split("\t")
+        if len(c) == 11:
+            b = {"role": c[0], "nom": c[1], "x": int(c[2]), "y": int(c[3]), "l": int(c[4]), "h": int(c[5]),
+                 "hors_ecran": c[6] == "1", "px": int(c[7]), "py": int(c[8]), "pl": int(c[9]), "ph": int(c[10]),
+                 "index": len(boutons)}
+            b["cache"] = point_clic(b) is None  # caché ou à moitié sorti de la page
+            boutons.append(b)
+    lectures.append(boutons)
+    return lectures
+
+
 def lister_boutons(hwnd):
     """Éléments cliquables de la page : [{role, nom, x, y, l, h, cache, index}, ...]."""
-    boutons = []
-    for ligne in _uia(hwnd).splitlines():
-        champs = ligne.split("\t")
-        if len(champs) == 7:
-            boutons.append({"role": champs[0], "nom": champs[1], "x": int(champs[2]), "y": int(champs[3]),
-                            "l": int(champs[4]), "h": int(champs[5]), "cache": champs[6] == "1", "index": len(boutons)})
-    return boutons
+    return lister_instantanes(hwnd)[0]
 
 
 def correspondances(boutons, nom, role):
@@ -442,20 +491,36 @@ def correspondances(boutons, nom, role):
     return exacts or [b for b in bons if cible and cible in lettres(b["nom"])]
 
 
+def cible(boutons, e):
+    trouves = correspondances(boutons, e["nom"], e.get("role"))
+    n = e.get("occurrence", 1)
+    return trouves[n - 1] if len(trouves) >= n else None
+
+
 def trouver_bouton(e, hwnd):
-    """Position (x, y) du centre du bouton de la tâche, en faisant défiler la page si besoin. None si absent."""
-    role = e.get("role")
-    for essai in range(2):
-        trouves = correspondances(lister_boutons(hwnd), e["nom"], role)
-        if len(trouves) < e.get("occurrence", 1):
+    """Où cliquer pour le bouton de la tâche : centre de sa partie visible, une fois qu'il ne bouge plus
+    (une fenêtre qui s'ouvre en glissant, une page qui finit de charger…). Fait défiler la page si besoin.
+    None s'il est absent."""
+    defile, dernier = 0, None
+    for essai in range(8):
+        avant, apres = lister_instantanes(hwnd, fois=2)  # deux lectures à 300 ms d'écart
+        b = cible(apres, e)
+        if not b:
             return None
-        b = trouves[e.get("occurrence", 1) - 1]
-        if not b["cache"]:
-            return b["x"] + b["l"] // 2, b["y"] + b["h"] // 2
-        if essai == 0:  # plus bas dans la page : on fait défiler jusqu'à lui
+        p = point_clic(b)
+        if p is None:  # caché ou à moitié sorti de la page : on fait défiler jusqu'à lui
+            if defile >= 2:
+                return None
             _uia(hwnd, "defiler", b["index"])
-            time.sleep(0.8)
-    return None
+            defile += 1
+            time.sleep(0.6)
+            continue
+        b0 = cible(avant, e)
+        p0 = point_clic(b0) if b0 else None
+        if p0 and abs(p0[0] - p[0]) <= 3 and abs(p0[1] - p[1]) <= 3:
+            return p  # il n'a pas bougé entre les deux lectures : on peut cliquer
+        dernier = p  # il bouge encore (animation) : on relit
+    return dernier
 
 # ---------------------------------------------------------------- réglages
 
