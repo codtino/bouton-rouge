@@ -24,6 +24,4 @@ Même chose pour « + Texte » : coche « un texte différent à chaque tour » 
 Une boucle peut faire « un tour par valeur » : autant de tours que de boutons ou de lignes qui changent.
 **Messages d'attente du site** : pendant l'exécution, le bot lit les textes de la page toutes les ~2 s. S'il voit une des phrases surveillées (« quelques secondes », « patientez »…), il se met en pause et reprend quelques secondes après la disparition du message. « Tester sur la page… » montre si le message est détecté.
 
-**Vérification anti-robot** (« On vérifie que tu es bien humain », captcha…) : le bot s'arrête complètement et te prévient. Il ne la contourne pas et ne reprend pas tout seul : c'est à toi de t'en occuper.
-
 Pour arrêter en cours de route : mets la souris dans un coin de l'écran.
