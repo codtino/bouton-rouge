@@ -505,6 +505,12 @@ def _decrire(e):
         if e.get("variable"):
             return f"🖱  Clic{fois} sur [{e['variable']}]{decalage(e)}"
         return f"🖱  Clic{fois} à ({e['x']}, {e['y']})"
+    if t == "texte" and e.get("par_tour"):
+        v = valeurs(e)
+        return f"⌨  Écrire à chaque tour : " + ", ".join(f"« {x[:15]} »" for x in v[:3]) + (f" … ({len(v)})" if len(v) > 3 else "")
+    if t == "bouton" and e.get("liste"):
+        v = e["liste"]
+        return f"🔘  À chaque tour : " + ", ".join(f"« {x['nom'][:15]} »" for x in v[:3]) + (f" … ({len(v)})" if len(v) > 3 else "")
     if t == "texte":
         apercu = e["texte"].replace("\n", " ⏎ ")
         return f"⌨  Écrire « {apercu[:45]}{'…' if len(apercu) > 45 else ''} »"
@@ -520,6 +526,8 @@ def _decrire(e):
         quoi = ROLES.get(e.get("role"), "Élément") if e.get("role") else "Élément"
         return f"🔘  {quoi} « {e['nom']} »{n}"
     if t == "boucle":
+        if e["fois"] == -1:
+            return "🔁  Répéter (un tour par valeur des tâches qui changent) :"
         return "🔁  Répéter sans fin (jusqu'à l'arrêt) :" if not e["fois"] else f"🔁  Répéter {e['fois']} fois :"
     if t == "fin_boucle":
         return "⏹  Fin de la boucle"
@@ -536,6 +544,15 @@ def paires_boucles(etapes):
             d = pile.pop()
             paires[d], paires[i] = i, d
     return paires
+
+
+def valeurs(e):
+    """Les valeurs qui changent à chaque tour (boutons ou lignes de texte), [] pour une tâche fixe."""
+    if e["type"] == "bouton" and e.get("liste"):
+        return e["liste"]
+    if e["type"] == "texte" and e.get("par_tour"):
+        return [l for l in e["texte"].splitlines() if l.strip()]
+    return []
 
 
 def boucle_parente(etapes, i):
@@ -605,6 +622,10 @@ class DialogueEtape(tk.Toplevel):
             self.zone.focus_set()
             ttk.Label(f, text="Le texte est écrit là où se trouve le curseur :\n"
                               "mets d'abord une tâche « Clic » sur la zone de texte.", **gris).grid(row=2, column=0, sticky="w")
+            self.v_par_tour = tk.BooleanVar(value=bool(self.e.get("par_tour")))
+            ttk.Checkbutton(f, text="Dans une boucle : un texte différent à chaque tour\n"
+                                    "(une ligne par tour : ligne 1 au tour 1, ligne 2 au tour 2…)",
+                            variable=self.v_par_tour).grid(row=3, column=0, sticky="w", pady=(8, 0))
         elif t == "touche":
             ttk.Label(f, text="Touche :").grid(row=0, column=0, sticky="w")
             self.v_t = tk.StringVar(value=self.e.get("touche", "Entrée"))
@@ -684,26 +705,45 @@ class DialogueEtape(tk.Toplevel):
             self.v_res = tk.StringVar()
             ttk.Label(f, textvariable=self.v_res, foreground="#0a6", justify="left").grid(row=8, column=0, columnspan=3, sticky="w")
             ttk.Label(f, text="Pour en prendre plusieurs : clique et glisse dans la liste (ou Ctrl+clic).\n"
-                              "Ils seront ajoutés comme tâches, dans l'ordre de la liste.\n"
                               "Le bot retrouve chaque bouton par son nom, même s'il a bougé,\n"
                               "et fait défiler la page s'il est plus bas.", **gris).grid(row=9, column=0, columnspan=3, sticky="w", pady=(4, 0))
+            mp = ttk.LabelFrame(f, text=" Si plusieurs boutons sont sélectionnés ", padding=(10, 4))
+            mp.grid(row=10, column=0, columnspan=3, sticky="we", pady=(8, 0))
+            self.v_mode_multi = tk.StringVar(value="tour" if self.e.get("liste") else "suite")
+            ttk.Radiobutton(mp, text="Une tâche par bouton, à la suite", value="suite",
+                            variable=self.v_mode_multi).pack(anchor="w")
+            ttk.Radiobutton(mp, text="Une seule tâche qui change à chaque tour de boucle\n"
+                                     "(1er bouton au tour 1, 2e au tour 2…)", value="tour",
+                            variable=self.v_mode_multi).pack(anchor="w")
+            if self.e.get("liste"):
+                self.v_res.set(f"Change à chaque tour ({len(self.e['liste'])} boutons) : "
+                               + ", ".join(f"« {x['nom'][:15]} »" for x in self.e["liste"][:4])
+                               + ("…" if len(self.e["liste"]) > 4 else "")
+                               + "\nPour changer la liste : liste les boutons et sélectionne-les à nouveau.")
         elif t == "boucle":
             ttk.Label(f, text="Répéter les tâches de la boucle :").grid(row=0, column=0, columnspan=3, sticky="w")
-            self.v_fois = tk.StringVar(value=str(self.e.get("fois") or 3))
-            self.v_infini = tk.BooleanVar(value=self.e.get("fois", 3) == 0)
-            self.spin_fois = ttk.Spinbox(f, from_=1, to=100000, textvariable=self.v_fois, width=7)
-            self.spin_fois.grid(row=1, column=0, sticky="w", pady=4)
-            ttk.Label(f, text="fois").grid(row=1, column=1, sticky="w", padx=(4, 0))
+            fois = self.e.get("fois", 3)
+            self.v_fois = tk.StringVar(value=str(fois if fois > 0 else 3))
+            self.v_mode = tk.StringVar(value={0: "infini", -1: "auto"}.get(fois, "n"))
+            ligne_n = ttk.Frame(f)
+            ligne_n.grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+            ttk.Radiobutton(ligne_n, value="n", variable=self.v_mode, command=lambda: basculer_mode()).pack(side="left")
+            self.spin_fois = ttk.Spinbox(ligne_n, from_=1, to=100000, textvariable=self.v_fois, width=7)
+            self.spin_fois.pack(side="left")
+            ttk.Label(ligne_n, text="fois").pack(side="left", padx=(4, 0))
+            ttk.Radiobutton(f, text="Un tour par valeur des tâches qui changent à chaque tour\n"
+                                    "(ex. 3 dates sélectionnées = 3 tours)", value="auto", variable=self.v_mode,
+                            command=lambda: basculer_mode()).grid(row=2, column=0, columnspan=3, sticky="w", pady=(2, 0))
+            ttk.Radiobutton(f, text="Sans fin (jusqu'à ce que j'arrête le bot)", value="infini", variable=self.v_mode,
+                            command=lambda: basculer_mode()).grid(row=3, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
-            def basculer_infini():
-                self.spin_fois.configure(state="disabled" if self.v_infini.get() else "normal")
-            ttk.Checkbutton(f, text="Sans fin (jusqu'à ce que j'arrête le bot)", variable=self.v_infini,
-                            command=basculer_infini).grid(row=2, column=0, columnspan=3, sticky="w")
-            basculer_infini()
+            def basculer_mode():
+                self.spin_fois.configure(state="normal" if self.v_mode.get() == "n" else "disabled")
+            basculer_mode()
             ttk.Label(f, text="Les tâches entre « Répéter » et « Fin de la boucle » sont répétées.\n"
                               "Utilise ▲ / ▼ pour faire entrer ou sortir des tâches de la boucle.\n"
                               "Pour arrêter une boucle sans fin : souris dans un coin de l'écran.",
-                      **gris).grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
+                      **gris).grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
         # -- dans une boucle : ne faire la tâche qu'à certains tours
         tb = ttk.LabelFrame(f, text=" Dans une boucle ", padding=(10, 4))
@@ -827,7 +867,7 @@ class DialogueEtape(tk.Toplevel):
                 w.configure(state="disabled")
             noms = ", ".join(f"« {b['nom'][:20]} »" for b in self.multi[:4]) + (" …" if len(self.multi) > 4 else "")
             self.v_res.set(f"{len(self.multi)} boutons sélectionnés : {noms}\n"
-                           "Ils seront ajoutés comme tâches, dans cet ordre.")
+                           "Choisis en bas : à la suite, ou un bouton différent à chaque tour.")
             return
         self.champs_un[0].configure(state="normal")
         self.champs_un[1].configure(state="readonly")
@@ -868,7 +908,8 @@ class DialogueEtape(tk.Toplevel):
                                   y=int(self.v_y.get()) if self.v_y.get().strip() else None)
             elif t == "texte":
                 self.e["texte"] = self.zone.get("1.0", "end-1c")
-                if not self.e["texte"]:
+                self.e["par_tour"] = self.v_par_tour.get()
+                if not self.e["texte"] or (self.e["par_tour"] and not valeurs(self.e)):
                     raise ValueError
             elif t == "touche":
                 self.e["touche"] = self.v_t.get()
@@ -884,17 +925,27 @@ class DialogueEtape(tk.Toplevel):
             elif t == "bouton":
                 commun = dict(delai=max(0.0, float(self.v_del.get().replace(",", "."))),
                               si_absent="continuer" if self.v_abs.get() == "Passer à la suite" else "arreter")
-                if len(self.multi) > 1:  # plusieurs boutons choisis -> une tâche par bouton
-                    self.resultat = [dict(type="bouton", nom=b["nom"], role=b["role"],
-                                          occurrence=self.numero(b)[0], **commun, **tours) for b in self.multi]
+                if len(self.multi) > 1:
+                    choix = [dict(nom=b["nom"], role=b["role"], occurrence=self.numero(b)[0]) for b in self.multi]
+                    if self.v_mode_multi.get() == "tour":  # une seule tâche, un bouton différent à chaque tour
+                        self.e.update(liste=choix, nom=choix[0]["nom"], role=choix[0]["role"],
+                                      occurrence=choix[0]["occurrence"], **commun)
+                        self.resultat = self.e
+                    else:  # une tâche par bouton, à la suite
+                        self.resultat = [dict(type="bouton", **c, **commun, **tours) for c in choix]
                     self.destroy()
                     return
-                if not lettres(self.v_nom.get()):
-                    raise ValueError
-                role = next((k for k, v in ROLES.items() if v == self.v_role.get()), None)
-                self.e.update(nom=self.v_nom.get().strip(), role=role, occurrence=max(1, int(self.v_occ.get())), **commun)
+                if self.e.get("liste") and not self.multi:  # liste gardée telle quelle
+                    self.e.update(commun)
+                else:
+                    if not lettres(self.v_nom.get()):
+                        raise ValueError
+                    role = next((k for k, v in ROLES.items() if v == self.v_role.get()), None)
+                    self.e.pop("liste", None)
+                    self.e.update(nom=self.v_nom.get().strip(), role=role, occurrence=max(1, int(self.v_occ.get())), **commun)
             elif t == "boucle":
-                self.e["fois"] = 0 if self.v_infini.get() else max(1, int(self.v_fois.get()))
+                mode = self.v_mode.get()
+                self.e["fois"] = 0 if mode == "infini" else -1 if mode == "auto" else max(1, int(self.v_fois.get()))
         except ValueError:
             messagebox.showerror("Bot clic", "Un champ est vide ou n'est pas un nombre valide.", parent=self)
             return
@@ -1072,11 +1123,13 @@ class App:
 
     def ajouter_boucle(self):
         """Entoure les tâches sélectionnées d'une boucle (ou ajoute une boucle vide)."""
-        d = DialogueEtape(self, {"type": "boucle", "fois": 3})
-        if not d.resultat:
-            return
         s = self.selections()
         etapes = self.cfg["etapes"]
+        # si une tâche sélectionnée change à chaque tour : par défaut, un tour par valeur
+        auto = any(valeurs(etapes[k]) for k in s)
+        d = DialogueEtape(self, {"type": "boucle", "fois": -1 if auto else 3})
+        if not d.resultat:
+            return
         if s:
             debut, fin = s[0], s[-1]
             etapes.insert(fin + 1, {"type": "fin_boucle"})
@@ -1200,6 +1253,7 @@ class App:
         self.en_cours = True
         self.positions = {}
         self.tours = {}  # n° de tâche « Répéter » -> tour en cours
+        self.fois = {}   # n° de tâche « Répéter » -> nombre de tours (0 = sans fin)
         self.root.iconify()
         if self.cfg["url"]:
             self.v_statut.set("Ouverture du navigateur…")
@@ -1217,7 +1271,7 @@ class App:
             return self.fin(f"Terminé : {len(etapes)} tâche(s) à {dt.datetime.now():%H:%M}.")
         e = etapes[i]
         t = e["type"]
-        tours = "".join(f" [tour {self.tours[k]}{'' if not etapes[k]['fois'] else '/' + str(etapes[k]['fois'])}]"
+        tours = "".join(f" [tour {self.tours[k]}{'' if not self.fois[k] else '/' + str(self.fois[k])}]"
                         for k in sorted(self.tours))
         self.v_statut.set(f"Tâche {i + 1}/{len(etapes)}{tours} : {decrire(e)}")
         delai = 150
@@ -1230,15 +1284,27 @@ class App:
                     return self.root.after(10, lambda: self.executer(suivante, 0))
         if t == "boucle":
             self.tours[i] = 1
+            self.fois[i] = e["fois"]
+            if e["fois"] == -1:  # un tour par valeur des tâches qui changent (la plus longue liste)
+                fin = paires_boucles(etapes)[i]
+                self.fois[i] = max([len(valeurs(etapes[k])) for k in range(i + 1, fin)
+                                    if boucle_parente(etapes, k) == i] + [1])
             return self.executer(i + 1, 0)
         if t == "fin_boucle":
             debut = paires_boucles(etapes)[i]
-            fois = etapes[debut]["fois"]
+            fois = self.fois[debut]
             if not fois or self.tours[debut] < fois:  # encore un tour : on repart après « Répéter »
                 self.tours[debut] += 1
                 return self.root.after(50, lambda: self.executer(debut + 1, 0))
             del self.tours[debut]
             return self.executer(i + 1, 0)
+        v = valeurs(e)
+        if v:  # tâche qui change à chaque tour : on prend la valeur de ce tour
+            parent = boucle_parente(etapes, i)
+            tour = self.tours.get(parent, 1)
+            choix = v[(tour - e.get("tour_debut", 1)) % len(v)]
+            e = dict(e, texte=choix) if t == "texte" else dict(e, **choix)
+            self.v_statut.set(f"Tâche {i + 1}/{len(etapes)}{tours} : {_decrire(dict(e, liste=None, par_tour=False))}")
         if t == "clic":
             if e.get("variable"):
                 if e["variable"] not in self.positions:
