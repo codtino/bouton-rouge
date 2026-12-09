@@ -863,9 +863,20 @@ class DialogueEtape(tk.Toplevel):
         self.resultat = None
         self.title(self.TITRES[self.e["type"]])
         self.transient(app.root)
-        self.resizable(False, False)
-        f = ttk.Frame(self, padding=14)
-        f.grid()
+        self.resizable(False, True)
+        # Le contenu est dans une zone qui défile : OK / Annuler restent toujours visibles en bas,
+        # même si la fenêtre est plus haute que l'écran.
+        self._canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0)
+        self._defil = ttk.Scrollbar(self, orient="vertical", command=self._canvas.yview)
+        self._canvas.configure(yscrollcommand=self._defil.set)
+        self._canvas.grid(row=0, column=0, sticky="nsew")
+        self._defil.grid(row=0, column=1, sticky="ns")
+        ttk.Separator(self).grid(row=1, column=0, columnspan=2, sticky="we")
+        barre = ttk.Frame(self, padding=(14, 8))
+        barre.grid(row=2, column=0, columnspan=2, sticky="we")
+        self.rowconfigure(0, weight=1)
+        f = ttk.Frame(self._canvas, padding=14)
+        self._canvas.create_window(0, 0, window=f, anchor="nw")
         t = self.e["type"]
         gris = {"foreground": "#888", "justify": "left"}
 
@@ -1068,14 +1079,34 @@ class DialogueEtape(tk.Toplevel):
                         variable=self.v_certains, command=basculer_tours).grid(row=0, column=0, sticky="w")
         basculer_tours()
 
-        b = ttk.Frame(f)
-        b.grid(row=14, column=0, columnspan=4, sticky="e", pady=(12, 0))
-        ttk.Button(b, text="Annuler", command=self.destroy).pack(side="right")
-        ttk.Button(b, text="OK", command=self.valider).pack(side="right", padx=(0, 6))
+        ttk.Button(barre, text="Annuler", command=self.destroy).pack(side="right")
+        ttk.Button(barre, text="OK", command=self.valider).pack(side="right", padx=(0, 6))
+        ttk.Label(barre, text="Entrée = OK", foreground="#888").pack(side="left")
         self.bind("<Escape>", lambda _: self.destroy())
+        # Entrée valide (sauf dans une zone de texte, où elle sert à aller à la ligne)
+        self.bind("<Return>", lambda ev: None if isinstance(ev.widget, tk.Text) else self.valider())
+        self.bind("<MouseWheel>", self._molette)
+        self._ajuster_hauteur(f, barre)
 
         self.grab_set()
         self.wait_window()
+
+    def _ajuster_hauteur(self, f, barre):
+        """Hauteur de la fenêtre = son contenu, mais jamais plus que l'écran (le reste défile)."""
+        self.update_idletasks()
+        w, h = f.winfo_reqwidth(), f.winfo_reqheight()
+        maxi = self.winfo_screenheight() - barre.winfo_reqheight() - 140  # place pour la barre des tâches
+        self._canvas.configure(width=w, height=min(h, maxi), scrollregion=(0, 0, w, h))
+        if h <= maxi:
+            self._defil.grid_remove()
+        self.update_idletasks()
+        if self.winfo_rooty() + self.winfo_reqheight() > self.winfo_screenheight() - 60:
+            self.geometry(f"+{max(0, self.winfo_rootx())}+10")
+
+    def _molette(self, ev):
+        if isinstance(ev.widget, (tk.Listbox, tk.Text)) or not self._defil.winfo_ismapped():
+            return  # la liste des boutons a sa propre molette
+        self._canvas.yview_scroll(-1 if ev.delta > 0 else 1, "units")
 
     def choisir(self):
         def recu(pos):
