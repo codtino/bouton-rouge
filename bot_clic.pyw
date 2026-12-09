@@ -337,8 +337,43 @@ def est_chrome(h):
     return bool(ok) and chemin.value.lower().endswith("\\chrome.exe")
 
 
-def fenetre_chrome():
-    """La fenêtre Chrome au premier plan, sinon la plus haute fenêtre Chrome visible."""
+def fenetres_chrome():
+    """Toutes les fenêtres Chrome visibles."""
+    trouvees = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, ctypes.c_void_p, wintypes.LPARAM)
+    def chaque(h, _):
+        if est_chrome(h) and user32.GetWindowTextLengthW(h) > 0:
+            trouvees.append(h)
+        return True
+    user32.EnumWindows(chaque, 0)
+    return trouvees
+
+
+for _f in ("ShowWindow", "SetForegroundWindow", "BringWindowToTop"):
+    getattr(user32, _f).argtypes = [ctypes.c_void_p] + ([ctypes.c_int] if _f == "ShowWindow" else [])
+user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+
+
+def mettre_devant(h):
+    """Met la fenêtre au premier plan, agrandie (Windows ne le permet pas toujours sans cette astuce)."""
+    user32.ShowWindow(h, 3)  # SW_MAXIMIZE (restaure aussi une fenêtre réduite)
+    devant = user32.GetForegroundWindow()
+    fil_devant = user32.GetWindowThreadProcessId(devant, None) if devant else 0
+    mon_fil = kernel32.GetCurrentThreadId()
+    if fil_devant and fil_devant != mon_fil:
+        user32.AttachThreadInput(mon_fil, fil_devant, True)
+    user32.BringWindowToTop(h)
+    user32.SetForegroundWindow(h)
+    if fil_devant and fil_devant != mon_fil:
+        user32.AttachThreadInput(mon_fil, fil_devant, False)
+    return user32.GetForegroundWindow() == h
+
+
+def fenetre_chrome(preferee=None):
+    """La fenêtre Chrome du bot si elle existe encore, sinon celle au premier plan, sinon la plus haute."""
+    if preferee and est_chrome(preferee) and not user32.IsIconic(preferee):
+        return preferee
     devant = user32.GetForegroundWindow()
     if est_chrome(devant):
         return devant
@@ -1037,7 +1072,7 @@ class App:
         ttk.Label(f, text="Site à ouvrir :").grid(row=0, column=0, sticky="w")
         self.v_url = tk.StringVar(value=self.cfg["url"])
         ttk.Entry(f, textvariable=self.v_url, width=46).grid(row=0, column=1, columnspan=3, sticky="we", pady=3)
-        ttk.Button(f, text="Ouvrir", width=8, command=lambda: self.v_url.get().strip() and ouvrir_navigateur(self.v_url.get().strip())).grid(row=0, column=4, padx=(6, 0))
+        ttk.Button(f, text="Ouvrir", width=8, command=lambda: self.v_url.get().strip() and self.ouvrir_site(self.v_url.get().strip())).grid(row=0, column=4, padx=(6, 0))
 
         ttk.Label(f, text="Heure de lancement :").grid(row=1, column=0, sticky="w")
         self.v_h = tk.StringVar(value=f"{self.cfg['heure']:02d}")
@@ -1321,12 +1356,34 @@ class App:
         self.fois = {}   # n° de tâche « Répéter » -> nombre de tours (0 = sans fin)
         self.root.iconify()
         if self.cfg["url"]:
-            self.v_statut.set("Ouverture du navigateur…")
-            ouvrir_navigateur(self.cfg["url"])
+            self.v_statut.set("Ouverture du site…")
+            self.ouvrir_site(self.cfg["url"])
             delai = int(self.cfg["attente"] * 1000)
         else:
             delai = 1000
         self.root.after(delai, lambda: self.executer(0, 0))
+
+    def ouvrir_site(self, url):
+        """Ouvre le site dans LA fenêtre Chrome du bot (toujours la même) ; en crée une seulement si besoin."""
+        h = self.cfg.get("fenetre")
+        if h and est_chrome(h) and mettre_devant(h):
+            time.sleep(0.3)
+            appuyer([0x11, 0x4C])  # Ctrl+L : barre d'adresse
+            time.sleep(0.15)
+            taper(url)
+            appuyer([0x0D])
+            return
+        avant = set(fenetres_chrome())
+        ouvrir_navigateur(url)
+
+        def reperer(essais):  # on retient la nouvelle fenêtre pour la réutiliser la prochaine fois
+            nouvelles = [w for w in fenetres_chrome() if w not in avant]
+            if nouvelles:
+                self.cfg["fenetre"] = nouvelles[0]
+                self.sauver()
+            elif essais > 0:
+                self.root.after(300, lambda: reperer(essais - 1))
+        reperer(20)
 
     def executer(self, i, rep):
         etapes = self.cfg["etapes"]
@@ -1415,7 +1472,7 @@ class App:
         attendre()
 
     def bouton(self, i, e, limite):
-        hwnd = fenetre_chrome()
+        hwnd = fenetre_chrome(self.cfg.get("fenetre"))
 
         def suite(pos, erreur):
             if erreur:
