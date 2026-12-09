@@ -439,6 +439,24 @@ public static class BotUia {
     }
     return sb.ToString();
   }
+  // Ce qui se trouve VRAIMENT sous chaque point (x,y;x,y;...) : noms de l'élément et de ses parents.
+  // Sert à vérifier que rien ne cache le bouton (barre du bas, bord d'une liste...).
+  public static string Toucher(string points) {
+    SetProcessDPIAware();
+    var sb = new StringBuilder(); var marcheur = TreeWalker.RawViewWalker;
+    foreach (var pt in points.Split(';')) {
+      var xy = pt.Split(',');
+      try {
+        var e = AutomationElement.FromPoint(new System.Windows.Point(double.Parse(xy[0]), double.Parse(xy[1])));
+        for (int n = 0; e != null && n < 12; n++) {
+          sb.Append((e.Current.Name ?? "").Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' ').Trim()).Append('\n');
+          e = marcheur.GetParent(e);
+        }
+      } catch (Exception) { }
+      sb.Append("#\n");
+    }
+    return sb.ToString();
+  }
   public static string Defiler(long hwnd, int index) {
     var els = Elements(hwnd);
     if (index < 0 || index >= els.Count) return "absent";
@@ -455,6 +473,7 @@ if (-not (Test-Path $dll)) {
 }
 Add-Type -Path $dll
 if ($env:BOT_CLIC_ACTION -eq 'defiler') { [BotUia]::Defiler([long]$env:BOT_CLIC_HWND, [int]$env:BOT_CLIC_INDEX) }
+elseif ($env:BOT_CLIC_ACTION -eq 'toucher') { [BotUia]::Toucher($env:BOT_CLIC_POINTS) }
 else { [BotUia]::Lister([long]$env:BOT_CLIC_HWND, [int]$env:BOT_CLIC_FOIS) }
 """
 
@@ -462,9 +481,9 @@ else { [BotUia]::Lister([long]$env:BOT_CLIC_HWND, [int]$env:BOT_CLIC_FOIS) }
 UIA_VERSION = __import__("hashlib").sha1(UIA_PS.encode()).hexdigest()[:12]  # change si le code C# change
 
 
-def _uia(hwnd, action="lister", index=0, fois=1):
+def _uia(hwnd, action="lister", index=0, fois=1, points=""):
     env = dict(os.environ, BOT_CLIC_HWND=str(hwnd), BOT_CLIC_ACTION=action, BOT_CLIC_INDEX=str(index),
-               BOT_CLIC_FOIS=str(fois), BOT_CLIC_VERSION=UIA_VERSION)
+               BOT_CLIC_FOIS=str(fois), BOT_CLIC_VERSION=UIA_VERSION, BOT_CLIC_POINTS=points)
     commande = base64.b64encode(UIA_PS.encode("utf-16-le")).decode()
     r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", commande],
                        capture_output=True, env=env, timeout=60, creationflags=0x08000000)
@@ -518,12 +537,58 @@ def lister_boutons(hwnd):
     return lister_instantanes(hwnd)[0]
 
 
+def mots(s):
+    """Les mots (sans chiffres) d'un nom : les nombres qui changent (stats, prix...) ne comptent pas."""
+    return [m for m in "".join(c if c.isalpha() else " " for c in normaliser(s)).split() if len(m) > 1]
+
+
 def correspondances(boutons, nom, role):
-    """Boutons qui portent ce nom (nom exact d'abord, sinon nom qui le contient)."""
+    """Boutons qui portent ce nom. Du plus sûr au plus souple :
+    1. le même nom ; 2. un nom qui le contient ;
+    3. un nom qui contient tous ses mots, même si des chiffres ont changé ou si du texte s'est ajouté
+       (ex. « Échange en attente avec … ») - le plus proche d'abord."""
     cible = lettres(nom)
     bons = [b for b in boutons if role in (None, b["role"])]
+    if not cible:  # nom sans lettre ni chiffre (← → …) : on compare les symboles tels quels
+        return [b for b in bons if normaliser(b["nom"]).strip() == normaliser(nom).strip()]
     exacts = [b for b in bons if lettres(b["nom"]) == cible]
-    return exacts or [b for b in bons if cible and cible in lettres(b["nom"])]
+    if exacts:
+        return exacts
+    contient = [b for b in bons if cible and cible in lettres(b["nom"])]
+    if contient:
+        return contient
+    voulus = mots(nom)
+    if not voulus:
+        return []
+    proches = []
+    for b in bons:
+        siens = mots(b["nom"])
+        reste = list(siens)
+        try:
+            for m in voulus:
+                reste.remove(m)
+        except ValueError:
+            continue  # un mot manque : ce n'est pas lui
+        proches.append((len(reste), b))
+    return [b for _, b in sorted(proches, key=lambda p: (p[0], p[1]["index"]))]
+
+
+def toucher(hwnd, points):
+    """Pour chaque point : les noms de ce qui est vraiment dessous (l'élément puis ses parents)."""
+    texte = _uia(hwnd, "toucher", points=";".join(f"{x},{y}" for x, y in points))
+    return [bloc.strip("\n").split("\n") for bloc in texte.split("#\n")][:len(points)]
+
+
+MOUSEEVENTF_WHEEL = 0x0800
+
+
+def molette(x, y, crans):
+    """Tourne la molette au-dessus de (x, y) : crans > 0 = descendre la liste."""
+    user32.SetCursorPos(int(x), int(y))
+    time.sleep(0.05)
+    for _ in range(abs(crans)):
+        user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, ctypes.c_uint32(-120 if crans > 0 else 120).value, 0)
+        time.sleep(0.04)
 
 
 def cible(boutons, e):
@@ -532,30 +597,106 @@ def cible(boutons, e):
     return trouves[n - 1] if len(trouves) >= n else None
 
 
-def trouver_bouton(e, hwnd):
-    """Où cliquer pour le bouton de la tâche : centre de sa partie visible, une fois qu'il ne bouge plus
-    (une fenêtre qui s'ouvre en glissant, une page qui finit de charger…). Fait défiler la page si besoin.
-    None s'il est absent."""
-    defile, dernier = 0, None
-    for essai in range(8):
+def points_a_essayer(b):
+    """Quelques points dans la partie visible du bouton : centre, puis haut, puis bas."""
+    x1, y1, x2, y2 = zone_visible(b)
+    cx = (x1 + x2) // 2
+    return [(cx, (y1 + y2) // 2), (cx, y1 + (y2 - y1) // 4), (cx, y2 - (y2 - y1) // 4)]
+
+
+def zone_molette(b_ou_page, e):
+    """Où placer la souris pour faire défiler la liste : point choisi dans la tâche, sinon
+    au-dessus du bouton (en restant dans la page), sinon au milieu de la page."""
+    if e.get("zone_x") is not None:
+        return e["zone_x"], e["zone_y"]
+    b = b_ou_page
+    x = min(max(b["x"] + b["l"] // 2, b["px"] + 10), b["px"] + b["pl"] - 10)
+    y = b["py"] + b["ph"] // 2
+    return x, y
+
+
+PAGE_SUIVANTE = {"→", "›", "»", ">", "suivant", "suivante", "page suivante", "next", "next page"}
+PAGE_PRECEDENTE = {"←", "‹", "«", "<", "precedent", "precedente", "page precedente", "previous", "prev"}
+
+
+def cliquer_page(hwnd, nav, vue_avant):
+    """Clique sur un bouton de page (← / →). True si la page a vraiment changé."""
+    p = trouver_bouton({"nom": nav["nom"], "role": nav["role"], "occurrence": 1, "defiler_liste": False}, hwnd)
+    if not p:
+        return False
+    cliquer(*p)
+    time.sleep(1.2)
+    return tuple(x["nom"] for x in lister_boutons(hwnd)) != vue_avant  # bouton grisé = rien ne change
+
+
+def trouver_bouton(e, hwnd, journal=None):
+    """Où cliquer pour le bouton de la tâche. None s'il est introuvable.
+    - attend qu'il ne bouge plus (fenêtre qui s'ouvre en glissant, page qui charge…) ;
+    - vérifie qu'il est VRAIMENT sous la souris (pas caché par une barre ou le bord d'une liste) ;
+    - sinon fait défiler : d'abord automatiquement, puis à la molette, dans la liste qui le contient ;
+    - s'il n'existe pas encore (liste qui se charge en défilant), descend puis remonte la liste pour le chercher."""
+    note = journal or (lambda _m: None)
+    chercher_liste = e.get("defiler_liste", True)
+    defile_auto, signature, phase, mode, pages = 0, None, "haut", "avant", 0
+    for essai in range(60):
         avant, apres = lister_instantanes(hwnd, fois=2)  # deux lectures à 300 ms d'écart
         b = cible(apres, e)
         if not b:
-            return None
-        p = point_clic(b)
-        if p is None:  # caché ou à moitié sorti de la page : on fait défiler jusqu'à lui
-            if defile >= 2:
+            if not chercher_liste or not apres:
                 return None
+            # Pas (encore) dans la page. On cherche page par page :
+            #  - on remonte la liste, puis on la descend (une liste peut se charger en défilant) ;
+            #  - au bout, on passe à la page suivante (→) ; quand il n'y en a plus, on revient en arrière (←).
+            vue = tuple(x["nom"] for x in apres)
+            bloque = vue == signature  # rien de nouveau depuis le dernier coup de molette
+            signature = vue
+            if bloque:
+                if phase == "haut":
+                    phase = "bas"
+                else:
+                    noms_nav = PAGE_SUIVANTE if mode == "avant" else PAGE_PRECEDENTE
+                    nav = next((x for x in apres if normaliser(x["nom"]).strip() in noms_nav), None)
+                    if nav and pages < 15 and cliquer_page(hwnd, nav, vue):
+                        pages += 1
+                        phase, signature = "haut", None
+                        note("page " + ("suivante" if mode == "avant" else "précédente"))
+                        continue
+                    if mode == "avant":
+                        mode = "arriere"
+                        continue
+                    return None  # toutes les pages ont été vues : il n'y est pas
+            molette(*zone_molette(apres[0], e), crans=5 if phase == "bas" else -5)
+            note("je fais défiler la liste pour le chercher…")
+            time.sleep(0.5)
+            continue
+        p = point_clic(b)
+        if p is not None:
+            b0 = cible(avant, e)
+            p0 = point_clic(b0) if b0 else None
+            if not (p0 and abs(p0[0] - p[0]) <= 3 and abs(p0[1] - p[1]) <= 3):
+                continue  # il bouge encore (animation) : on relit
+            # il ne bouge plus : est-ce bien lui qui est sous la souris ?
+            if user32.GetForegroundWindow() != hwnd:
+                mettre_devant(hwnd)
+                time.sleep(0.3)
+            essais = points_a_essayer(b)
+            for pt, noms in zip(essais, toucher(hwnd, essais)):
+                if any(lettres(n) == lettres(b["nom"]) for n in noms if n):
+                    return pt
+            note("le bouton est caché par autre chose, je fais défiler")
+        # caché, à moitié sorti, ou recouvert : on le fait venir à l'écran
+        if defile_auto < 1:
             _uia(hwnd, "defiler", b["index"])
-            defile += 1
+            defile_auto += 1
             time.sleep(0.6)
             continue
-        b0 = cible(avant, e)
-        p0 = point_clic(b0) if b0 else None
-        if p0 and abs(p0[0] - p[0]) <= 3 and abs(p0[1] - p[1]) <= 3:
-            return p  # il n'a pas bougé entre les deux lectures : on peut cliquer
-        dernier = p  # il bouge encore (animation) : on relit
-    return dernier
+        if not chercher_liste:
+            return None
+        # le défilement automatique ne suffit pas (liste dans une fenêtre) : molette, vers le bouton
+        centre_page = b["py"] + b["ph"] // 2
+        molette(*zone_molette(b, e), crans=2 if b["y"] + b["h"] // 2 > centre_page else -2)
+        time.sleep(0.5)
+    return None
 
 # ---------------------------------------------------------------- réglages
 
@@ -815,6 +956,24 @@ class DialogueEtape(tk.Toplevel):
             ttk.Radiobutton(mp, text="Une seule tâche qui change à chaque tour de boucle\n"
                                      "(1er bouton au tour 1, 2e au tour 2…)", value="tour",
                             variable=self.v_mode_multi).pack(anchor="w")
+            # -- bouton pas à l'écran (liste qui défile, cartes chargées en descendant…)
+            dl = ttk.LabelFrame(f, text=" Si le bouton n'est pas à l'écran ", padding=(10, 4))
+            dl.grid(row=11, column=0, columnspan=3, sticky="we", pady=(8, 0))
+            self.v_defiler = tk.BooleanVar(value=self.e.get("defiler_liste", True))
+            ttk.Checkbutton(dl, text="Faire défiler la liste (molette) pour le chercher",
+                            variable=self.v_defiler).grid(row=0, column=0, columnspan=2, sticky="w")
+            self.zone_mol = (self.e.get("zone_x"), self.e.get("zone_y"))
+            self.v_zone = tk.StringVar()
+            ttk.Label(dl, text="Où tourner la molette :").grid(row=1, column=0, sticky="w", pady=(2, 0))
+            zl = ttk.Frame(dl)
+            zl.grid(row=1, column=1, sticky="w", pady=(2, 0))
+            ttk.Label(zl, textvariable=self.v_zone, width=18).pack(side="left")
+            ttk.Button(zl, text="Choisir…", command=self.choisir_zone).pack(side="left", padx=(4, 0))
+            ttk.Button(zl, text="Auto", width=5, command=lambda: self.poser_zone(None)).pack(side="left", padx=(4, 0))
+            self.poser_zone(self.zone_mol if self.zone_mol[0] is not None else None)
+            ttk.Label(dl, text="Auto = sur le bouton, ou au milieu de la page. Choisis un point DANS la liste\n"
+                               "si le bot fait défiler la mauvaise partie de la page.",
+                      **gris).grid(row=2, column=0, columnspan=2, sticky="w", pady=(2, 0))
             if self.e.get("liste"):
                 self.v_res.set(f"Change à chaque tour ({len(self.e['liste'])} boutons) : "
                                + ", ".join(f"« {x['nom'][:15]} »" for x in self.e["liste"][:4])
@@ -847,7 +1006,7 @@ class DialogueEtape(tk.Toplevel):
 
         # -- dans une boucle : ne faire la tâche qu'à certains tours
         tb = ttk.LabelFrame(f, text=" Dans une boucle ", padding=(10, 4))
-        tb.grid(row=11, column=0, columnspan=4, sticky="we", pady=(12, 0))
+        tb.grid(row=13, column=0, columnspan=4, sticky="we", pady=(12, 0))
         self.v_certains = tk.BooleanVar(value=bool(self.e.get("tour_nombre", 0)) or self.e.get("tour_debut", 1) > 1)
         self.v_tdeb = tk.StringVar(value=str(self.e.get("tour_debut", 1)))
         self.v_tnb = tk.StringVar(value=str(self.e.get("tour_nombre") or 1))
@@ -868,7 +1027,7 @@ class DialogueEtape(tk.Toplevel):
         basculer_tours()
 
         b = ttk.Frame(f)
-        b.grid(row=12, column=0, columnspan=4, sticky="e", pady=(12, 0))
+        b.grid(row=14, column=0, columnspan=4, sticky="e", pady=(12, 0))
         ttk.Button(b, text="Annuler", command=self.destroy).pack(side="right")
         ttk.Button(b, text="OK", command=self.valider).pack(side="right", padx=(0, 6))
         self.bind("<Escape>", lambda _: self.destroy())
@@ -952,6 +1111,18 @@ class DialogueEtape(tk.Toplevel):
             plus_bas = "   (plus bas dans la page)" if b["cache"] else ""
             self.boite.insert("end", f"  {ROLES.get(b['role'], b['role'])} — {nom}{plus_bas}")
 
+    def poser_zone(self, pos):
+        self.zone_mol = pos if pos else (None, None)
+        self.v_zone.set("auto" if not pos else f"({pos[0]}, {pos[1]})")
+
+    def choisir_zone(self):
+        def recu(pos):
+            self.grab_set()
+            if pos:
+                self.poser_zone(pos)
+        self.grab_release()
+        self.app.compte_a_rebours(lambda: self.app.voile_position(recu, (self,)), (self,))
+
     def numero(self, b):
         """n° de ce bouton parmi ceux qui portent le même nom (et type)."""
         meme = correspondances(self.boutons, b["nom"], b["role"])
@@ -1024,7 +1195,8 @@ class DialogueEtape(tk.Toplevel):
                               si_absent="continuer" if self.v_abs.get() == "Passer à la suite" else "arreter")
             elif t == "bouton":
                 commun = dict(delai=max(0.0, float(self.v_del.get().replace(",", "."))),
-                              si_absent="continuer" if self.v_abs.get() == "Passer à la suite" else "arreter")
+                              si_absent="continuer" if self.v_abs.get() == "Passer à la suite" else "arreter",
+                              defiler_liste=self.v_defiler.get(), zone_x=self.zone_mol[0], zone_y=self.zone_mol[1])
                 if len(self.multi) > 1:
                     choix = [dict(nom=b["nom"], role=b["role"], occurrence=self.numero(b)[0]) for b in self.multi]
                     if self.v_mode_multi.get() == "tour":  # une seule tâche, un bouton différent à chaque tour
@@ -1490,7 +1662,20 @@ class App:
 
         if not hwnd:
             return suite(None, None)
-        self.en_fond(lambda: trouver_bouton(e, hwnd), suite)
+        self._note = None
+
+        def montrer_note():  # ce que fait la recherche (défilement, pages…), affiché dans la fenêtre
+            if self.en_cours and self._note:
+                self.v_statut.set(f"Tâche {i + 1} : « {e['nom'][:30]} » - {self._note}")
+            if self.en_cours and not getattr(self, "_fini_bouton", True):
+                self.root.after(300, montrer_note)
+        self._fini_bouton = False
+
+        def suite_et_fin(pos, erreur):
+            self._fini_bouton = True
+            suite(pos, erreur)
+        montrer_note()
+        self.en_fond(lambda: trouver_bouton(e, hwnd, journal=lambda s: setattr(self, "_note", s)), suite_et_fin)
 
     def chercher(self, i, e, limite):
         """Scanne l'écran (dans un fil à part pour ne pas figer la fenêtre) jusqu'à trouver le texte."""
