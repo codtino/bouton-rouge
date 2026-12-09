@@ -13,8 +13,10 @@
    - **+ Clic** : un clic (ou plusieurs) sur une position trouvée par « Chercher » (avec un décalage possible) ou à une position fixe choisie sur l'écran ;
    - **+ Texte** : écrit un texte là où se trouve le curseur (mets un clic sur la zone de texte avant) ;
    - **+ Touche** : Entrée, Tab, Échap, flèches, Ctrl+A, Ctrl+V…
-   - **+ Attente** : patiente quelques secondes (le temps qu'une page charge).
+   - **+ Attente** : patiente quelques secondes (le temps qu'une page charge) ;
+   - **+ Boucle** : répète des tâches N fois, ou sans fin. Sélectionne d'abord les tâches à répéter (clique et glisse dans la liste), puis « + Boucle » les entoure.
 4. **Tester maintenant** pour vérifier, puis **▶ Activer le bot**. Laisse la fenêtre ouverte (réduite si tu veux).
 
 Double-clic sur une tâche pour la modifier ; ▲ / ▼ pour changer l'ordre.
+Dans « + Bouton », clique et glisse dans la liste (ou Ctrl+clic) pour ajouter plusieurs boutons d'un coup.
 Pour arrêter en cours de route : mets la souris dans un coin de l'écran.

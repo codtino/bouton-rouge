@@ -503,14 +503,30 @@ def decrire(e):
         n = f" (n°{e['occurrence']})" if e["occurrence"] > 1 else ""
         quoi = ROLES.get(e.get("role"), "Élément") if e.get("role") else "Élément"
         return f"🔘  {quoi} « {e['nom']} »{n}"
+    if t == "boucle":
+        return "🔁  Répéter sans fin (jusqu'à l'arrêt) :" if not e["fois"] else f"🔁  Répéter {e['fois']} fois :"
+    if t == "fin_boucle":
+        return "⏹  Fin de la boucle"
     return t
+
+
+def paires_boucles(etapes):
+    """{début: fin, fin: début} pour chaque boucle bien fermée."""
+    pile, paires = [], {}
+    for i, e in enumerate(etapes):
+        if e["type"] == "boucle":
+            pile.append(i)
+        elif e["type"] == "fin_boucle" and pile:
+            d = pile.pop()
+            paires[d], paires[i] = i, d
+    return paires
 
 # ---------------------------------------------------------------- fenêtre d'une tâche
 
 class DialogueEtape(tk.Toplevel):
     TITRES = {"clic": "Clic", "texte": "Écrire du texte", "touche": "Appuyer sur une touche",
               "attente": "Attendre", "chercher": "Chercher un texte à l'écran",
-              "bouton": "Cliquer sur un bouton du site"}
+              "bouton": "Cliquer sur un bouton du site", "boucle": "Boucle"}
     FIXE = "la position fixe ci-dessous"
 
     def __init__(self, app, etape):
@@ -606,26 +622,31 @@ class DialogueEtape(tk.Toplevel):
             ttk.Entry(f, textvariable=self.v_filtre).grid(row=1, column=1, columnspan=2, sticky="we", pady=(6, 0))
             cadre = ttk.Frame(f)
             cadre.grid(row=2, column=0, columnspan=3, sticky="we", pady=4)
-            self.boite = tk.Listbox(cadre, width=62, height=12, activestyle="none", font=("Segoe UI", 9))
+            # extended : cliquer-glisser, Maj+clic ou Ctrl+clic pour en choisir plusieurs
+            self.boite = tk.Listbox(cadre, width=62, height=12, activestyle="none", font=("Segoe UI", 9),
+                                    selectmode="extended", exportselection=False)
             barre = ttk.Scrollbar(cadre, orient="vertical", command=self.boite.yview)
             self.boite.configure(yscrollcommand=barre.set)
             self.boite.pack(side="left", fill="both")
             barre.pack(side="left", fill="y")
             self.boite.bind("<<ListboxSelect>>", lambda _: self.choisi())
             self.boite.bind("<Double-1>", lambda _: self.valider())
-            self.boutons, self.affiches = [], []
+            self.boutons, self.affiches, self.multi = [], [], []
             self.boite.insert("end", "  Clique sur « Lister les boutons » avec ta page ouverte dans Chrome.")
 
             ttk.Label(f, text="Nom du bouton :").grid(row=3, column=0, sticky="w")
             self.v_nom = tk.StringVar(value=self.e.get("nom", ""))
-            ttk.Entry(f, textvariable=self.v_nom, width=40).grid(row=3, column=1, columnspan=2, sticky="we", pady=3)
+            self.champs_un = [ttk.Entry(f, textvariable=self.v_nom, width=40)]
+            self.champs_un[0].grid(row=3, column=1, columnspan=2, sticky="we", pady=3)
             ttk.Label(f, text="Type :").grid(row=4, column=0, sticky="w")
             self.v_role = tk.StringVar(value=ROLES.get(self.e.get("role"), TOUS_TYPES))
-            ttk.Combobox(f, textvariable=self.v_role, values=[TOUS_TYPES] + sorted(set(ROLES.values())),
-                         state="readonly", width=20).grid(row=4, column=1, sticky="w", pady=3)
+            self.champs_un.append(ttk.Combobox(f, textvariable=self.v_role, values=[TOUS_TYPES] + sorted(set(ROLES.values())),
+                                               state="readonly", width=20))
+            self.champs_un[1].grid(row=4, column=1, sticky="w", pady=3)
             ttk.Label(f, text="S'il y en a plusieurs, prendre le n° :").grid(row=5, column=0, sticky="w")
             self.v_occ = tk.StringVar(value=str(self.e.get("occurrence", 1)))
-            ttk.Spinbox(f, from_=1, to=50, textvariable=self.v_occ, width=5).grid(row=5, column=1, sticky="w", pady=3)
+            self.champs_un.append(ttk.Spinbox(f, from_=1, to=50, textvariable=self.v_occ, width=5))
+            self.champs_un[2].grid(row=5, column=1, sticky="w", pady=3)
             ttk.Label(f, text="Chercher pendant au plus (s) :").grid(row=6, column=0, sticky="w")
             self.v_del = tk.StringVar(value=str(self.e.get("delai", 10)))
             ttk.Spinbox(f, from_=0, to=600, textvariable=self.v_del, width=5).grid(row=6, column=1, sticky="w", pady=3)
@@ -635,8 +656,27 @@ class DialogueEtape(tk.Toplevel):
                          state="readonly", width=18).grid(row=7, column=1, sticky="w", pady=3)
             self.v_res = tk.StringVar()
             ttk.Label(f, textvariable=self.v_res, foreground="#0a6", justify="left").grid(row=8, column=0, columnspan=3, sticky="w")
-            ttk.Label(f, text="Le bot retrouve le bouton par son nom, même s'il a bougé sur la page,\n"
+            ttk.Label(f, text="Pour en prendre plusieurs : clique et glisse dans la liste (ou Ctrl+clic).\n"
+                              "Ils seront ajoutés comme tâches, dans l'ordre de la liste.\n"
+                              "Le bot retrouve chaque bouton par son nom, même s'il a bougé,\n"
                               "et fait défiler la page s'il est plus bas.", **gris).grid(row=9, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        elif t == "boucle":
+            ttk.Label(f, text="Répéter les tâches de la boucle :").grid(row=0, column=0, columnspan=3, sticky="w")
+            self.v_fois = tk.StringVar(value=str(self.e.get("fois") or 3))
+            self.v_infini = tk.BooleanVar(value=self.e.get("fois", 3) == 0)
+            self.spin_fois = ttk.Spinbox(f, from_=1, to=100000, textvariable=self.v_fois, width=7)
+            self.spin_fois.grid(row=1, column=0, sticky="w", pady=4)
+            ttk.Label(f, text="fois").grid(row=1, column=1, sticky="w", padx=(4, 0))
+
+            def basculer_infini():
+                self.spin_fois.configure(state="disabled" if self.v_infini.get() else "normal")
+            ttk.Checkbutton(f, text="Sans fin (jusqu'à ce que j'arrête le bot)", variable=self.v_infini,
+                            command=basculer_infini).grid(row=2, column=0, columnspan=3, sticky="w")
+            basculer_infini()
+            ttk.Label(f, text="Les tâches entre « Répéter » et « Fin de la boucle » sont répétées.\n"
+                              "Utilise ▲ / ▼ pour faire entrer ou sortir des tâches de la boucle.\n"
+                              "Pour arrêter une boucle sans fin : souris dans un coin de l'écran.",
+                      **gris).grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
         b = ttk.Frame(f)
         b.grid(row=10, column=0, columnspan=4, sticky="e", pady=(12, 0))
@@ -723,17 +763,33 @@ class DialogueEtape(tk.Toplevel):
             plus_bas = "   (plus bas dans la page)" if b["cache"] else ""
             self.boite.insert("end", f"  {ROLES.get(b['role'], b['role'])} — {nom}{plus_bas}")
 
+    def numero(self, b):
+        """n° de ce bouton parmi ceux qui portent le même nom (et type)."""
+        meme = correspondances(self.boutons, b["nom"], b["role"])
+        return next((k + 1 for k, m in enumerate(meme) if m["index"] == b["index"]), 1), len(meme)
+
     def choisi(self):
         s = self.boite.curselection()
         if not s or not self.affiches:
             return
-        b = self.affiches[s[0]]
+        self.multi = [self.affiches[k] for k in s]
+        if len(self.multi) > 1:
+            for w in self.champs_un:
+                w.configure(state="disabled")
+            noms = ", ".join(f"« {b['nom'][:20]} »" for b in self.multi[:4]) + (" …" if len(self.multi) > 4 else "")
+            self.v_res.set(f"{len(self.multi)} boutons sélectionnés : {noms}\n"
+                           "Ils seront ajoutés comme tâches, dans cet ordre.")
+            return
+        self.champs_un[0].configure(state="normal")
+        self.champs_un[1].configure(state="readonly")
+        self.champs_un[2].configure(state="normal")
+        b = self.multi[0]
         self.v_nom.set(b["nom"])
         self.v_role.set(ROLES.get(b["role"], TOUS_TYPES))
-        meme = correspondances(self.boutons, b["nom"], b["role"])
-        self.v_occ.set(str(next((k + 1 for k, m in enumerate(meme) if m["index"] == b["index"]), 1)))
-        if len(meme) > 1:
-            self.v_res.set(f"Il y a {len(meme)} « {b['nom'][:30]} » sur la page : c'est le n°{self.v_occ.get()}.")
+        n, total = self.numero(b)
+        self.v_occ.set(str(n))
+        if total > 1:
+            self.v_res.set(f"Il y a {total} « {b['nom'][:30]} » sur la page : c'est le n°{n}.")
         else:
             self.v_res.set("")
 
@@ -772,12 +828,19 @@ class DialogueEtape(tk.Toplevel):
                               delai=max(0.0, float(self.v_del.get().replace(",", "."))),
                               si_absent="continuer" if self.v_abs.get() == "Passer à la suite" else "arreter")
             elif t == "bouton":
+                commun = dict(delai=max(0.0, float(self.v_del.get().replace(",", "."))),
+                              si_absent="continuer" if self.v_abs.get() == "Passer à la suite" else "arreter")
+                if len(self.multi) > 1:  # plusieurs boutons choisis -> une tâche par bouton
+                    self.resultat = [dict(type="bouton", nom=b["nom"], role=b["role"],
+                                          occurrence=self.numero(b)[0], **commun) for b in self.multi]
+                    self.destroy()
+                    return
                 if not lettres(self.v_nom.get()):
                     raise ValueError
                 role = next((k for k, v in ROLES.items() if v == self.v_role.get()), None)
-                self.e.update(nom=self.v_nom.get().strip(), role=role, occurrence=max(1, int(self.v_occ.get())),
-                              delai=max(0.0, float(self.v_del.get().replace(",", "."))),
-                              si_absent="continuer" if self.v_abs.get() == "Passer à la suite" else "arreter")
+                self.e.update(nom=self.v_nom.get().strip(), role=role, occurrence=max(1, int(self.v_occ.get())), **commun)
+            elif t == "boucle":
+                self.e["fois"] = 0 if self.v_infini.get() else max(1, int(self.v_fois.get()))
         except ValueError:
             messagebox.showerror("Bot clic", "Un champ est vide ou n'est pas un nombre valide.", parent=self)
             return
@@ -823,7 +886,7 @@ class App:
         # -- liste des tâches
         ttk.Label(f, text="Liste des tâches (exécutées dans l'ordre) :", font=("Segoe UI", 10, "bold")).grid(
             row=3, column=0, columnspan=5, sticky="w", pady=(12, 4))
-        self.liste = ttk.Treeview(f, columns=("n", "action"), show="headings", height=11, selectmode="browse")
+        self.liste = ttk.Treeview(f, columns=("n", "action"), show="headings", height=13, selectmode="extended")
         self.liste.heading("n", text="#")
         self.liste.heading("action", text="Action")
         self.liste.column("n", width=34, anchor="center", stretch=False)
@@ -831,6 +894,10 @@ class App:
         self.liste.grid(row=4, column=0, columnspan=4, sticky="nsew")
         self.liste.bind("<Double-1>", lambda _: self.modifier())
         self.liste.bind("<Delete>", lambda _: self.supprimer())
+        # cliquer-glisser dans la liste pour sélectionner plusieurs tâches
+        self.liste.bind("<ButtonPress-1>", self.glisser_debut, add="+")
+        self.liste.bind("<B1-Motion>", self.glisser)
+        self.liste.tag_configure("boucle", foreground="#7a3db8")
 
         c = ttk.Frame(f)
         c.grid(row=4, column=4, sticky="n", padx=(6, 0))
@@ -839,7 +906,8 @@ class App:
                          ("+ Clic", lambda: self.ajouter("clic")),
                          ("+ Texte", lambda: self.ajouter("texte")),
                          ("+ Touche", lambda: self.ajouter("touche")),
-                         ("+ Attente", lambda: self.ajouter("attente"))):
+                         ("+ Attente", lambda: self.ajouter("attente")),
+                         ("+ Boucle", self.ajouter_boucle)):
             ttk.Button(c, text=txt, width=11, command=cmd).pack(fill="x", pady=1)
         ttk.Separator(c).pack(fill="x", pady=5)
         for txt, cmd in (("Modifier", self.modifier), ("Supprimer", self.supprimer),
@@ -896,17 +964,47 @@ class App:
         return f"position{k}"
 
     # ---- liste
-    def rafraichir(self, choisir=None):
+    def rafraichir(self, choisir=None, jusqua=None):
         self.liste.delete(*self.liste.get_children())
+        niveau = 0
         for i, e in enumerate(self.cfg["etapes"]):
-            self.liste.insert("", "end", iid=str(i), values=(i + 1, decrire(e)))
-        if choisir is not None and 0 <= choisir < len(self.cfg["etapes"]):
-            self.liste.selection_set(str(choisir))
+            if e["type"] == "fin_boucle":
+                niveau = max(0, niveau - 1)
+            retrait = "      " * niveau  # les tâches dans une boucle sont décalées
+            tags = ("boucle",) if e["type"] in ("boucle", "fin_boucle") else ()
+            self.liste.insert("", "end", iid=str(i), values=(i + 1, retrait + decrire(e)), tags=tags)
+            if e["type"] == "boucle":
+                niveau += 1
+        n = len(self.cfg["etapes"])
+        if choisir is not None and 0 <= choisir < n:
+            fin = choisir if jusqua is None else min(jusqua, n - 1)
+            self.liste.selection_set([str(k) for k in range(choisir, fin + 1)])
             self.liste.see(str(choisir))
 
     def selection(self):
         s = self.liste.selection()
         return int(s[0]) if s else None
+
+    def selections(self):
+        return sorted(int(s) for s in self.liste.selection())
+
+    def glisser_debut(self, ev):
+        ligne = self.liste.identify_row(ev.y)
+        self._ancre = ligne or None
+
+    def glisser(self, ev):
+        ligne = self.liste.identify_row(ev.y)
+        if getattr(self, "_ancre", None) and ligne:
+            a, b = sorted((int(self._ancre), int(ligne)))
+            self.liste.selection_set([str(k) for k in range(a, b + 1)])
+
+    def inserer(self, nouvelles):
+        """Ajoute des tâches juste après la sélection (ou à la fin)."""
+        s = self.selections()
+        i = len(self.cfg["etapes"]) if not s else s[-1] + 1
+        self.cfg["etapes"][i:i] = nouvelles
+        self.sauver()
+        self.rafraichir(i, i + len(nouvelles) - 1)
 
     def ajouter(self, type_):
         modele = {"type": type_}
@@ -916,29 +1014,48 @@ class App:
                 modele["variable"] = noms[-1]
         d = DialogueEtape(self, modele)
         if d.resultat:
-            i = self.selection()
-            i = len(self.cfg["etapes"]) if i is None else i + 1
-            self.cfg["etapes"].insert(i, d.resultat)
+            self.inserer(d.resultat if isinstance(d.resultat, list) else [d.resultat])
+
+    def ajouter_boucle(self):
+        """Entoure les tâches sélectionnées d'une boucle (ou ajoute une boucle vide)."""
+        d = DialogueEtape(self, {"type": "boucle", "fois": 3})
+        if not d.resultat:
+            return
+        s = self.selections()
+        etapes = self.cfg["etapes"]
+        if s:
+            debut, fin = s[0], s[-1]
+            etapes.insert(fin + 1, {"type": "fin_boucle"})
+            etapes.insert(debut, d.resultat)
             self.sauver()
-            self.rafraichir(i)
+            self.rafraichir(debut, fin + 2)
+        else:
+            self.inserer([d.resultat, {"type": "fin_boucle"}])
 
     def modifier(self):
         i = self.selection()
         if i is None:
             return
-        d = DialogueEtape(self, self.cfg["etapes"][i])
+        etapes = self.cfg["etapes"]
+        if etapes[i]["type"] == "fin_boucle":  # modifier la fin = modifier le début de la boucle
+            i = paires_boucles(etapes).get(i, i)
+            if etapes[i]["type"] == "fin_boucle":
+                return
+        d = DialogueEtape(self, etapes[i])
         if d.resultat:
-            self.cfg["etapes"][i] = d.resultat
+            etapes[i:i + 1] = d.resultat if isinstance(d.resultat, list) else [d.resultat]
             self.sauver()
             self.rafraichir(i)
 
     def supprimer(self):
-        i = self.selection()
-        if i is None:
+        s = set(self.selections())
+        if not s:
             return
-        del self.cfg["etapes"][i]
+        paires = paires_boucles(self.cfg["etapes"])
+        s |= {paires[k] for k in list(s) if k in paires}  # début et fin d'une boucle partent ensemble
+        self.cfg["etapes"] = [e for k, e in enumerate(self.cfg["etapes"]) if k not in s]
         self.sauver()
-        self.rafraichir(min(i, len(self.cfg["etapes"]) - 1))
+        self.rafraichir(min(min(s), len(self.cfg["etapes"]) - 1))
 
     def deplacer(self, sens):
         i = self.selection()
@@ -1019,8 +1136,16 @@ class App:
         if not self.cfg["etapes"]:
             messagebox.showwarning("Bot clic", "Ajoute d'abord au moins une tâche.")
             return
+        etapes = self.cfg["etapes"]
+        paires = paires_boucles(etapes)
+        orphelines = [k + 1 for k, e in enumerate(etapes) if e["type"] in ("boucle", "fin_boucle") and k not in paires]
+        if orphelines:
+            messagebox.showwarning("Bot clic", "Boucle mal fermée (tâche n°" + ", ".join(map(str, orphelines)) + ").\n"
+                                   "Chaque « Répéter » doit avoir sa « Fin de la boucle » en dessous.")
+            return
         self.en_cours = True
         self.positions = {}
+        self.tours = {}  # n° de tâche « Répéter » -> tour en cours
         self.root.iconify()
         if self.cfg["url"]:
             self.v_statut.set("Ouverture du navigateur…")
@@ -1037,9 +1162,22 @@ class App:
         if i >= len(etapes):
             return self.fin(f"Terminé : {len(etapes)} tâche(s) à {dt.datetime.now():%H:%M}.")
         e = etapes[i]
-        self.v_statut.set(f"Tâche {i + 1}/{len(etapes)} : {decrire(e)}")
         t = e["type"]
+        tours = "".join(f" [tour {self.tours[k]}{'' if not etapes[k]['fois'] else '/' + str(etapes[k]['fois'])}]"
+                        for k in sorted(self.tours))
+        self.v_statut.set(f"Tâche {i + 1}/{len(etapes)}{tours} : {decrire(e)}")
         delai = 150
+        if t == "boucle":
+            self.tours[i] = 1
+            return self.executer(i + 1, 0)
+        if t == "fin_boucle":
+            debut = paires_boucles(etapes)[i]
+            fois = etapes[debut]["fois"]
+            if not fois or self.tours[debut] < fois:  # encore un tour : on repart après « Répéter »
+                self.tours[debut] += 1
+                return self.root.after(50, lambda: self.executer(debut + 1, 0))
+            del self.tours[debut]
+            return self.executer(i + 1, 0)
         if t == "clic":
             if e.get("variable"):
                 if e["variable"] not in self.positions:
