@@ -482,7 +482,23 @@ def decalage(e):
     return f" {dx:+d},{dy:+d}" if dx or dy else ""
 
 
+def texte_tours(e):
+    """« (tours 1 à 2) » si la tâche n'est faite qu'à certains tours de sa boucle."""
+    n, d = e.get("tour_nombre", 0), e.get("tour_debut", 1)
+    if not n and d <= 1:
+        return ""
+    if not n:
+        return f"   (à partir du tour {d})"
+    if n == 1:
+        return f"   (tour {d} seulement)"
+    return f"   (tours {d} à {d + n - 1})"
+
+
 def decrire(e):
+    return _decrire(e) + texte_tours(e)
+
+
+def _decrire(e):
     t = e["type"]
     if t == "clic":
         fois = f" ×{e['nombre']}" if e["nombre"] > 1 else ""
@@ -520,6 +536,17 @@ def paires_boucles(etapes):
             d = pile.pop()
             paires[d], paires[i] = i, d
     return paires
+
+
+def boucle_parente(etapes, i):
+    """n° de la tâche « Répéter » qui contient directement la tâche i (None si hors boucle)."""
+    pile = []
+    for k, e in enumerate(etapes[:i]):
+        if e["type"] == "boucle":
+            pile.append(k)
+        elif e["type"] == "fin_boucle" and pile:
+            pile.pop()
+    return pile[-1] if pile else None
 
 # ---------------------------------------------------------------- fenêtre d'une tâche
 
@@ -678,8 +705,30 @@ class DialogueEtape(tk.Toplevel):
                               "Pour arrêter une boucle sans fin : souris dans un coin de l'écran.",
                       **gris).grid(row=3, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
+        # -- dans une boucle : ne faire la tâche qu'à certains tours
+        tb = ttk.LabelFrame(f, text=" Dans une boucle ", padding=(10, 4))
+        tb.grid(row=11, column=0, columnspan=4, sticky="we", pady=(12, 0))
+        self.v_certains = tk.BooleanVar(value=bool(self.e.get("tour_nombre", 0)) or self.e.get("tour_debut", 1) > 1)
+        self.v_tdeb = tk.StringVar(value=str(self.e.get("tour_debut", 1)))
+        self.v_tnb = tk.StringVar(value=str(self.e.get("tour_nombre") or 1))
+        ligne = ttk.Frame(tb)
+        ligne.grid(row=1, column=0, sticky="w", pady=(2, 0))
+        ttk.Label(ligne, text="à partir du tour").pack(side="left")
+        s1 = ttk.Spinbox(ligne, from_=1, to=100000, textvariable=self.v_tdeb, width=5)
+        s1.pack(side="left", padx=4)
+        ttk.Label(ligne, text=", nombre de fois :").pack(side="left")
+        s2 = ttk.Spinbox(ligne, from_=1, to=100000, textvariable=self.v_tnb, width=5)
+        s2.pack(side="left", padx=4)
+
+        def basculer_tours():
+            for s in (s1, s2):
+                s.configure(state="normal" if self.v_certains.get() else "disabled")
+        ttk.Checkbutton(tb, text="Faire cette tâche seulement à certains tours de la boucle",
+                        variable=self.v_certains, command=basculer_tours).grid(row=0, column=0, sticky="w")
+        basculer_tours()
+
         b = ttk.Frame(f)
-        b.grid(row=10, column=0, columnspan=4, sticky="e", pady=(12, 0))
+        b.grid(row=12, column=0, columnspan=4, sticky="e", pady=(12, 0))
         ttk.Button(b, text="Annuler", command=self.destroy).pack(side="right")
         ttk.Button(b, text="OK", command=self.valider).pack(side="right", padx=(0, 6))
         self.bind("<Escape>", lambda _: self.destroy())
@@ -802,6 +851,11 @@ class DialogueEtape(tk.Toplevel):
     def valider(self):
         t = self.e["type"]
         try:
+            if self.v_certains.get():
+                tours = dict(tour_debut=max(1, int(self.v_tdeb.get())), tour_nombre=max(1, int(self.v_tnb.get())))
+            else:
+                tours = dict(tour_debut=1, tour_nombre=0)
+            self.e.update(tours)
             if t == "clic":
                 cible = self.v_cible.get()
                 variable = None if cible == self.FIXE else cible.strip("[]")
@@ -832,7 +886,7 @@ class DialogueEtape(tk.Toplevel):
                               si_absent="continuer" if self.v_abs.get() == "Passer à la suite" else "arreter")
                 if len(self.multi) > 1:  # plusieurs boutons choisis -> une tâche par bouton
                     self.resultat = [dict(type="bouton", nom=b["nom"], role=b["role"],
-                                          occurrence=self.numero(b)[0], **commun) for b in self.multi]
+                                          occurrence=self.numero(b)[0], **commun, **tours) for b in self.multi]
                     self.destroy()
                     return
                 if not lettres(self.v_nom.get()):
@@ -1167,6 +1221,13 @@ class App:
                         for k in sorted(self.tours))
         self.v_statut.set(f"Tâche {i + 1}/{len(etapes)}{tours} : {decrire(e)}")
         delai = 150
+        if t != "fin_boucle" and (e.get("tour_nombre") or e.get("tour_debut", 1) > 1):
+            parent = boucle_parente(etapes, i)
+            if parent is not None and parent in self.tours:
+                tour, d, n = self.tours[parent], e.get("tour_debut", 1), e.get("tour_nombre", 0)
+                if tour < d or (n and tour >= d + n):  # pas son tour : on saute la tâche
+                    suivante = paires_boucles(etapes)[i] + 1 if t == "boucle" else i + 1
+                    return self.root.after(10, lambda: self.executer(suivante, 0))
         if t == "boucle":
             self.tours[i] = 1
             return self.executer(i + 1, 0)

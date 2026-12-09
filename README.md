@@ -14,7 +14,7 @@
    - **+ Texte** : écrit un texte là où se trouve le curseur (mets un clic sur la zone de texte avant) ;
    - **+ Touche** : Entrée, Tab, Échap, flèches, Ctrl+A, Ctrl+V…
    - **+ Attente** : patiente quelques secondes (le temps qu'une page charge) ;
-   - **+ Boucle** : répète des tâches N fois, ou sans fin. Sélectionne d'abord les tâches à répéter (clique et glisse dans la liste), puis « + Boucle » les entoure.
+   - **+ Boucle** : répète des tâches N fois, ou sans fin. Sélectionne d'abord les tâches à répéter (clique et glisse dans la liste), puis « + Boucle » les entoure. Dans le réglage d'une tâche, « Dans une boucle » permet de ne la faire qu'à certains tours (ex. à partir du tour 1, 2 fois).
 4. **Tester maintenant** pour vérifier, puis **▶ Activer le bot**. Laisse la fenêtre ouverte (réduite si tu veux).
 
 Double-clic sur une tâche pour la modifier ; ▲ / ▼ pour changer l'ordre.
