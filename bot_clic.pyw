@@ -604,6 +604,10 @@ def toucher(hwnd, points):
 PHRASES_ATTENTE = ["quelques secondes", "patientez", "veuillez patienter", "attendez", "veuillez attendre",
                    "trop de requêtes", "trop rapide", "réessayez dans", "ralentissez"]
 TEXTES_PAGE = os.path.join(tempfile.gettempdir(), "bot_clic_textes_page.txt")
+# Vérifications anti-robot : le bot ne doit pas les passer. S'il en voit une, il s'ARRÊTE et prévient
+# (pas de reprise automatique) : c'est à la personne de s'en occuper.
+PHRASES_VERIFICATION = ["bien humain", "es humain", "êtes humain", "pas un robot", "êtes-vous un robot",
+                        "vérification rapide", "vérifier que vous", "captcha", "verify you are human"]
 
 
 def textes_page(hwnd):
@@ -1589,6 +1593,7 @@ class App:
             return
         self.en_cours = True
         self._alerte = None
+        self._verification = None
         self.surveiller()
         self.positions = {}
         self.tours = {}  # n° de tâche « Répéter » -> tour en cours
@@ -1719,17 +1724,21 @@ class App:
     def surveiller(self):
         """Pendant l'exécution, lit les textes de la page toutes les ~2 s (dans un fil à part).
         Quand un message d'attente est vu, il est noté dans self._alerte avec l'heure."""
-        if not (self.cfg.get("surveillance") or {}).get("actif"):
-            return
         jeton = object()
         self._jeton_surv = jeton
-        phrases = self.phrases_surveillees()
+        # la détection des vérifications anti-robot tourne toujours ; la pause seulement si elle est cochée
+        phrases = self.phrases_surveillees() if (self.cfg.get("surveillance") or {}).get("actif") else []
 
         def boucle():
             while self.en_cours and self._jeton_surv is jeton:
                 try:
                     h = fenetre_chrome(self.cfg.get("fenetre"))
-                    msg = message_attente(textes_page(h), phrases) if h else None
+                    textes = textes_page(h) if h else []
+                    verif = message_attente(textes, PHRASES_VERIFICATION)
+                    if verif:
+                        self._verification = verif  # le bot va s'arrêter
+                        return
+                    msg = message_attente(textes, phrases)
                     if msg:
                         self._alerte = (msg, time.time())
                 except Exception:
@@ -1746,7 +1755,19 @@ class App:
         return a[0] if time.time() - a[1] < pause else None
 
     def si_pause(self, reprendre):
-        """Si le site affiche un message d'attente : met le bot en pause et rappelle `reprendre` plus tard."""
+        """Si le site affiche un message d'attente : met le bot en pause et rappelle `reprendre` plus tard.
+        Si le site vérifie qu'on est humain : arrête le bot et prévient (pas de reprise)."""
+        verif = getattr(self, "_verification", None)
+        if verif:
+            self._verification = None
+            self.fin(f"🛑 Arrêté : le site vérifie que tu es humain (« {verif[:40]} »).")
+            self.root.deiconify()
+            self.root.lift()
+            self.root.bell()
+            messagebox.showwarning("Bot clic", "Le site affiche une vérification anti-robot :\n\n"
+                                   f"« {verif} »\n\nLe bot s'est arrêté. Occupe-toi de la vérification toi-même, "
+                                   "puis relance le bot si tu le souhaites.")
+            return True
         msg = self.alerte_active()
         if not msg:
             return False
@@ -1769,8 +1790,12 @@ class App:
             with open(TEXTES_PAGE, "w", encoding="utf-8") as fh:
                 fh.write("Textes lus sur la page Chrome (copie la phrase du message pour la surveiller) :\n\n")
                 fh.write("\n".join(textes))
+            verif = message_attente(textes, PHRASES_VERIFICATION)
             msg = message_attente(textes, self.phrases_surveillees())
-            if msg:
+            if verif:
+                messagebox.showinfo("Bot clic", f"🛑 Vérification anti-robot détectée :\n\n« {verif} »\n\n"
+                                                "Pendant l'exécution, le bot s'arrêtera et te préviendra.")
+            elif msg:
                 messagebox.showinfo("Bot clic", f"✅ Message d'attente détecté :\n\n« {msg} »\n\nLe bot se mettra en pause.")
             elif messagebox.askyesno("Bot clic", f"Aucun message d'attente sur la page ({len(textes)} textes lus).\n\n"
                                                  "Voir tous les textes lus ?"):
